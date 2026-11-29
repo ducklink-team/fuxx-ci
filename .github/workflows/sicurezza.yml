@@ -97,6 +97,27 @@ jobs:
         if: inputs.linguaggio == 'node'
         working-directory: ${{ inputs.directory }}
         run: node "$GITHUB_WORKSPACE/__fuxx_ci/scripts/audit-npm.mjs"
+      - name: osv-scanner + KEV
+        shell: bash
+        env:
+          FUXX_DIR: ${{ inputs.directory }}
+        run: |
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o "$RUNNER_TEMP/osv-scanner_linux_amd64"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_SHA256SUMS -o "$RUNNER_TEMP/osv-scanner_SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep ' osv-scanner_linux_amd64$' osv-scanner_SHA256SUMS | sha256sum -c -)
+          chmod +x "$RUNNER_TEMP/osv-scanner_linux_amd64"
+          ln -s "$RUNNER_TEMP/osv-scanner_linux_amd64" "$RUNNER_TEMP/osv-scanner"
+          export PATH="$RUNNER_TEMP:$PATH"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o "$RUNNER_TEMP/kev.json" || echo "::warning::feed KEV non scaricato"
+          : > "$RUNNER_TEMP/osv-scanner.toml"
+          set +e
+          osv-scanner scan source --format json --config "$RUNNER_TEMP/osv-scanner.toml" --no-ignore --x-exclude '__fuxx_ci' -r "$FUXX_DIR" > "$RUNNER_TEMP/osv.json"
+          status=$?
+          set -e
+          # 0 nessuna, 1 vulnerabilita' (decide lo script), 128 nessun file di dipendenze
+          if [ "$status" -eq 128 ]; then echo "::notice::osv-scanner: nessun file di dipendenze"; exit 0; fi
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          node __fuxx_ci/scripts/osv-kev.mjs "$RUNNER_TEMP/osv.json" "$RUNNER_TEMP/kev.json"
       - name: Installa strumento licenze Node
         if: inputs.linguaggio == 'node'
         working-directory: ${{ runner.temp }}
