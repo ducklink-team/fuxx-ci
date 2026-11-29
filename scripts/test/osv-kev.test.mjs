@@ -47,3 +47,27 @@ test('KEV assente è fail-open con avviso', () => {
   assert.equal(r.status, 0);
   assert.match(r.stdout, /::warning::KEV:/);
 });
+test('KEV vuoto è fail-open con avviso', () => {
+  const r = esegui({ results: [] }, { vulnerabilities: [] });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /::warning::KEV: feed vuoto/);
+});
+test('schema KEV errato è fail-open con avviso', () => {
+  const r = esegui({ results: [] }, { vulnerabilities: {} });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /::warning::KEV: feed illeggibile/);
+});
+test('cveID KEV non stringa viene ignorato', () => {
+  const r = esegui(osv('GHSA-example'), { vulnerabilities: [{ cveID: 202144228 }] });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /::warning::KEV: feed vuoto/);
+});
+test('nome e versione sono sanificati senza iniezione di righe workflow', () => {
+  const input = osv('GHSA-example', 'CVE-2099-1234');
+  input.results[0].packages[0].package.name = 'nome%\n::error::iniettato';
+  input.results[0].packages[0].package.version = '1%\r\n::warning::iniettato';
+  const r = esegui(input, { vulnerabilities: [{ cveID: 'CVE-2021-9999' }] });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /nome%25%0A::error::iniettato@1%25%0D%0A::warning::iniettato/);
+  assert.equal(r.stdout.split('\n').length, 2);
+});
