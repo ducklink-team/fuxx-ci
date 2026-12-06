@@ -17,8 +17,8 @@ on:
         default: v6
       runner:
         type: string
-        default: '"ubuntu-latest"'
-        description: 'Runner in JSON: "ubuntu-latest" oppure ["self-hosted","fuxx-pc"]'
+        default: '["self-hosted","fuxx-org"]'
+        description: 'Runner in JSON, per esempio ["self-hosted","fuxx-org"]'
     secrets:
       LETTURA_CI:
         required: true
