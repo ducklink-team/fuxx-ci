@@ -12,8 +12,8 @@ on:
         default: v13
       fallback:
         type: string
-        default: '"ubuntu-latest"'
-        description: Runner JSON usato senza RUNNER_LETTURA
+        default: '["self-hosted","fuxx-org"]'
+        description: Runner JSON del job e usato senza RUNNER_LETTURA
     secrets:
       RUNNER_LETTURA:
         required: false
@@ -25,7 +25,7 @@ jobs:
   scegli:
     outputs:
       runner: ${{ steps.scelta.outputs.runner }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.fallback) }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v5
@@ -48,5 +48,5 @@ jobs:
         shell: bash
         run: |
           r="$(node __fuxx_ci/scripts/scegli-runner.mjs || true)"
-          [ -n "$r" ] || r='"ubuntu-latest"'
+          [ -n "$r" ] || r="$FALLBACK_RUNNER"
           echo "runner=$r" >> "$GITHUB_OUTPUT"
