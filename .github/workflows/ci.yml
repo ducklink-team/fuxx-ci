@@ -15,7 +15,7 @@ jobs:
     uses: ducklink-team/fuxx-ci/.github/workflows/scegli-runner.yml@v11
     with:
       versione-ci: v11
-      fallback: ${{ vars.CI_RUNNER || '"ubuntu-latest"' }}
+      fallback: ${{ vars.CI_RUNNER || '["self-hosted","fuxx-org"]' }}
 
   test:
     needs: scegli
