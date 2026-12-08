@@ -27,7 +27,8 @@ foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User, [Sec
   $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
   $directoryAcl.AddAccessRule($rule)
 }
-[void][IO.Directory]::CreateDirectory($tempDirectory, $directoryAcl)
+[void][IO.Directory]::CreateDirectory($tempDirectory)
+Set-Acl -LiteralPath $tempDirectory -AclObject $directoryAcl
 try {
   $validPath = Join-Path $tempDirectory 'valid.txt'
   [IO.File]::WriteAllText($validPath, 'QUJD', [Text.Encoding]::ASCII)
