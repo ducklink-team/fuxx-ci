@@ -14,3 +14,14 @@ test('ci propria controlla le PR con npm test e senza segreti', () => {
   assert.doesNotMatch(workflow, /secrets\./);
   assert.match(workflow, /run:\s*npm test\b/);
 });
+
+test('ci propria esegue actionlint senza dipendere da Docker', () => {
+  const workflow = fs.readFileSync(percorso, 'utf8');
+
+  assert.match(workflow, /uses:\s*actions\/setup-go@[a-f0-9]{40}\s+# v\d+\b/);
+  assert.match(workflow, /go-version:\s*['"]1\.24\.0['"]/);
+  assert.match(workflow, /cache:\s*false\b/);
+  assert.match(workflow, /run:\s*go install github\.com\/rhysd\/actionlint\/cmd\/actionlint@v1\.7\.7\b/);
+  assert.match(workflow, /run:\s*actionlint\b/);
+  assert.doesNotMatch(workflow, /uses:\s*rhysd\/actionlint@/);
+});
