@@ -23,8 +23,8 @@ public static class SurfaceLastInput {
 }
 '@
   }
-  $now = [uint32](([long][Environment]::TickCount) -band 0xffffffffL)
   $last = [uint32][SurfaceLastInput]::Tick()
+  $now = [uint32](([long][Environment]::TickCount) -band 0xffffffffL)
   return [int][math]::Floor((Get-SurfaceElapsedMilliseconds $now $last) / 1000.0)
 }
 
