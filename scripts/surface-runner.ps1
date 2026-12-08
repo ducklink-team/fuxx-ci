@@ -14,6 +14,7 @@ param(
 
 . (Join-Path $PSScriptRoot 'surface-lib.ps1')
 . (Join-Path $PSScriptRoot 'surface-jit.ps1')
+. (Join-Path $PSScriptRoot 'surface-jit-nuovo.ps1')
 
 function Start-SurfacePilot {
   param([string]$Distro, [string]$Image, [int]$IdleFor, [long]$FloorMB, [int]$PollFor,
@@ -22,7 +23,7 @@ function Start-SurfacePilot {
     throw 'Pilot consentito solo con immagine fuxx-runner 2.338.2-h verificata.'
   }
   if ($ConfigPaths.Count -gt $SlotsCount) { throw 'Una config JIT per slot al massimo.' }
-  $slots = @(0..($SlotsCount - 1) | ForEach-Object { [pscustomobject]@{ Name = "fuxx-surface-pilot-$_"; ConfigPath = $(if ($ConfigPaths.Count -gt $_) { $ConfigPaths[$_] } else { $null }); ConfigConsumed = $false; Process = $null; Running = $false; Busy = $false } })
+  $slots = @(0..($SlotsCount - 1) | ForEach-Object { [pscustomobject]@{ Name = "fuxx-surface-pilot-$_"; ConfigPath = $(if ($ConfigPaths.Count -gt $_) { $ConfigPaths[$_] } else { $null }); ConfigConsumed = $false; PatWarning = $false; Process = $null; Running = $false; Busy = $false } })
   # Assume WSL is not ours to stop until this pilot launches a container while idle.
   $wslStopped = $true
   # Pilot quarantinato: JIT deve portare la label GitHub surface-pilot.
@@ -55,7 +56,17 @@ function Start-SurfacePilot {
       $idle = Get-SurfaceIdleSeconds
       $memory = Get-SurfaceAvailableMemoryMB
       if ($idle -lt $IdleFor -or $memory -lt $FloorMB) { continue }
-      if ($slots[$i].ConfigConsumed -or -not $slots[$i].ConfigPath -or -not (Test-Path -LiteralPath $slots[$i].ConfigPath -PathType Leaf)) { continue }
+      if ($slots[$i].ConfigConsumed) { continue }
+      if (-not $slots[$i].ConfigPath) {
+        $pat = Get-SurfacePat
+        if (-not $pat) {
+          if (-not $slots[$i].PatWarning) { Write-Warning "Slot $($slots[$i].Name): PAT assente, runner non avviato."; $slots[$i].PatWarning = $true }
+          continue
+        }
+        $suffix = -join (1..6 | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
+        $slots[$i].ConfigPath = New-SurfaceJitConfig -Name "matteosurface-$i-$suffix" -Pat $pat
+      }
+      if (-not (Test-Path -LiteralPath $slots[$i].ConfigPath -PathType Leaf)) { continue }
       $config = Read-SurfaceJitConfig $slots[$i].ConfigPath
       Write-Host "Slot $($slots[$i].Name): avvio runner effimero."
       $wslStopped = $false
