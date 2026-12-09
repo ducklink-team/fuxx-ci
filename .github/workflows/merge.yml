@@ -1,0 +1,21 @@
+name: Merge dopo CI
+on:
+  workflow_run:
+    workflows: [CI propria]
+    types: [completed]
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+jobs:
+  merge:
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' }}
+    uses: ./.github/workflows/merge-automatico.yml
+    with:
+      runner: ${{ vars.CI_RUNNER }}
+      controlli: '["test"]'
+      modo: commento-revisore
+      versione-ci: main
+    secrets:
+      LETTURA_CI: ${{ secrets.GITHUB_TOKEN }}
