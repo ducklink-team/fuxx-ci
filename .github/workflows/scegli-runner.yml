@@ -27,7 +27,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     outputs:
       runner: ${{ steps.scelta.outputs.runner }}
-    runs-on: [self-hosted, fuxx-org]
+    runs-on: ${{ fromJSON('["self-hosted","fuxx-org"]') }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v5
