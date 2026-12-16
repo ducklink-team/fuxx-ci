@@ -23,8 +23,8 @@ test('sceglie il runner org online anche occupato', () => {
   }), '["self-hosted","fuxx-org"]');
 });
 
-test('lettura org fallita con repo vuoto usa il fallback', () => {
-  assert.equal(scegliRunner({ token: 'token', runners: [], runnersOrg: undefined, fallback, nomeRepo: 'gestionale' }), fallback);
+test('lettura org fallita con repo vuoto usa fuxx-org', () => {
+  assert.equal(scegliRunner({ token: 'token', runners: [], runnersOrg: undefined, fallback, nomeRepo: 'gestionale' }), '["self-hosted","fuxx-org"]');
 });
 
 test('il runner personale conserva la precedenza', () => {
