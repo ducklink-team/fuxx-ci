@@ -78,7 +78,9 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((errore) => {
-    console.error(errore.message);
-    process.exitCode = 1;
+    if (process.env.FORK === 'true') {
+      console.error(errore.message);
+      process.exitCode = 1;
+    } else console.log(SELF_HOSTED_ORG);
   });
 }

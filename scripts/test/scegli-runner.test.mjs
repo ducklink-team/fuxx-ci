@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { scegliRunner } from '../scegli-runner.mjs';
 
 const selfHosted = '["self-hosted","fuxx-pc"]';
@@ -48,6 +50,18 @@ test('nessun ramo restituisce ubuntu-latest', () => {
   for (const input of [{}, { token: '' }, { token: 'x', runners: null }, { token: 'x', runners: [] }]) {
     assert.notEqual(scegliRunner(input), '"ubuntu-latest"');
   }
+});
+
+test('la CLI ripiega su fuxx-org e blocca il fork', () => {
+  const script = fileURLToPath(new URL('../scegli-runner.mjs', import.meta.url));
+  const run = (fork) => spawnSync(process.execPath, [script], {
+    encoding: 'utf8', env: { ...process.env, FORK: String(fork), GITHUB_API_URL: '' },
+  });
+  assert.equal(run(false).stdout.trim(), orgFallback);
+  const fork = run(true);
+  assert.notEqual(fork.status, 0);
+  assert.match(fork.stderr, /PR da fork.*self-hosted/i);
+  assert.equal(fork.stdout.trim(), '');
 });
 
 test('l output della scelta non contiene mai il token', () => {
