@@ -9,7 +9,7 @@ on:
     inputs:
       versione-ci:
         type: string
-        default: v13
+        default: v16
       fallback:
         type: string
         default: '["self-hosted","fuxx-org"]'
@@ -23,9 +23,11 @@ permissions:
 
 jobs:
   scegli:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'PR da fork bloccata' || 'Scegli runner' }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     outputs:
       runner: ${{ steps.scelta.outputs.runner }}
-    runs-on: ${{ fromJSON(inputs.fallback) }}
+    runs-on: ${{ fromJSON('["self-hosted","fuxx-org"]') }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v5
@@ -47,6 +49,5 @@ jobs:
           RUNNER_LETTURA: ${{ secrets.RUNNER_LETTURA }}
         shell: bash
         run: |
-          r="$(node __fuxx_ci/scripts/scegli-runner.mjs || true)"
-          [ -n "$r" ] || r="$FALLBACK_RUNNER"
+          r="$(node __fuxx_ci/scripts/scegli-runner.mjs)"
           echo "runner=$r" >> "$GITHUB_OUTPUT"

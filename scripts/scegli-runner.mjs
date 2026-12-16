@@ -1,24 +1,15 @@
 import { pathToFileURL } from 'node:url';
 
-const UBUNTU = JSON.stringify('ubuntu-latest');
 const SELF_HOSTED = JSON.stringify(['self-hosted', 'fuxx-pc']);
 const SELF_HOSTED_ORG = JSON.stringify(['self-hosted', 'fuxx-org']);
 const SELF_HOSTED_CI = JSON.stringify(['self-hosted', 'fuxx-ci']);
 
-function fallbackJson(fallback) {
-  if (typeof fallback !== 'string' || !fallback.trim()) return UBUNTU;
-  try {
-    const valore = JSON.parse(fallback);
-    if (typeof valore === 'string' && valore.trim()) return JSON.stringify(valore);
-    if (Array.isArray(valore) && valore.length && valore.every((item) => typeof item === 'string' && item.trim())) {
-      return JSON.stringify(valore);
-    }
-  } catch {}
-  return UBUNTU;
+function fallbackJson() {
+  return SELF_HOSTED_ORG;
 }
 
 export function scegliRunner({ fork = false, token, runners, runnersOrg, fallback, nomeRepo }) {
-  if (fork) return UBUNTU;
+  if (fork) throw new Error('PR da fork bloccata: i runner self-hosted non sono disponibili.');
   if (typeof token !== 'string' || !token) return fallbackJson(fallback);
   const prefisso = typeof nomeRepo === 'string' && nomeRepo ? `pc-${nomeRepo}` : null;
   if (Array.isArray(runners) && prefisso && runners.some((runner) => (runner?.name === prefisso || runner?.name?.startsWith(`${prefisso}-`))
@@ -38,7 +29,7 @@ export function scegliRunner({ fork = false, token, runners, runnersOrg, fallbac
     && Array.isArray(runner.labels)
     && runner.labels.some((label) => label?.name === 'fuxx-org'))) return SELF_HOSTED_ORG;
   if (Array.isArray(runners) && runners.length === 0 && !orgDisponibile) return fallbackJson(fallback);
-  return UBUNTU;
+  return SELF_HOSTED_ORG;
 }
 
 async function leggiRunner(repository, token) {
@@ -86,5 +77,10 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => console.log(UBUNTU));
+  main().catch((errore) => {
+    if (process.env.FORK === 'true') {
+      console.error(errore.message);
+      process.exitCode = 1;
+    } else console.log(SELF_HOSTED_ORG);
+  });
 }
