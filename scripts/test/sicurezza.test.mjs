@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { controllaHeader, controllaUrl } from '../header.mjs';
 import { licenzaConsentita, analizzaLicenze } from '../licenze.mjs';
 import { eseguiRevisione } from '../revisione.mjs';
+import { readFileSync } from 'node:fs';
+
+const workflowSicurezza = readFileSync(new URL('../../.github/workflows/sicurezza.yml', import.meta.url), 'utf8');
+
+test('pip e pip-audit usano cache sotto RUNNER_TEMP', () => {
+  const stepPython = workflowSicurezza.split(/\r?\n(?=      - name:)/);
+  for (const nome of ['Strumenti Python in ambiente separato', 'Dipendenze Python solo wheel in target isolato', 'Audit Python bloccante']) {
+    const step = stepPython.find(blocco => blocco.includes(`- name: ${nome}`));
+    assert.ok(step, `manca il passo ${nome}`);
+    assert.match(step, /XDG_CACHE_HOME:\s*\$\{\{\s*runner\.temp\s*\}\}\/cache/);
+  }
+  assert.equal((workflowSicurezza.match(/pip install --cache-dir "\$RUNNER_TEMP\/cache\/pip"/g) ?? []).length, 2);
+});
 
 const header = { 'strict-transport-security': 'max-age=31536000', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'" };
 test('header completi', () => assert.equal(controllaHeader(new Headers(header)).every(r => r.ok), true));

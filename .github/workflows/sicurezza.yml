@@ -128,19 +128,22 @@ jobs:
         run: '"$RUNNER_TEMP/fuxx-licenze/node_modules/.bin/license-checker-rseidelsohn" --start . --json --out "$RUNNER_TEMP/licenze.json"'
       - name: Strumenti Python in ambiente separato
         if: inputs.linguaggio == 'python'
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/cache
         run: |
           python -m venv "$RUNNER_TEMP/fuxx-audit"
-          "$RUNNER_TEMP/fuxx-audit/bin/python" -m pip install pip-audit
+          "$RUNNER_TEMP/fuxx-audit/bin/python" -m pip install --cache-dir "$RUNNER_TEMP/cache/pip" pip-audit
       - name: Dipendenze Python solo wheel in target isolato
         if: inputs.linguaggio == 'python'
         working-directory: ${{ inputs.directory }}
         env:
           REQUIREMENTS: ${{ inputs.requirements }}
+          XDG_CACHE_HOME: ${{ runner.temp }}/cache
         shell: bash
         run: |
           node __fuxx_ci/scripts/requisiti-sicuri.mjs "$REQUIREMENTS"
           set +e
-          "$RUNNER_TEMP/fuxx-audit/bin/python" -m pip install --only-binary=:all: --target "$RUNNER_TEMP/fuxx-py-progetto" -r "$REQUIREMENTS" 2>&1 | tee "$RUNNER_TEMP/fuxx-pip-install.log"
+          "$RUNNER_TEMP/fuxx-audit/bin/python" -m pip install --cache-dir "$RUNNER_TEMP/cache/pip" --only-binary=:all: --target "$RUNNER_TEMP/fuxx-py-progetto" -r "$REQUIREMENTS" 2>&1 | tee "$RUNNER_TEMP/fuxx-pip-install.log"
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then
@@ -150,6 +153,8 @@ jobs:
           fi
       - name: Audit Python bloccante
         if: inputs.linguaggio == 'python'
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/cache
         run: '"$RUNNER_TEMP/fuxx-audit/bin/pip-audit" --strict --path "$RUNNER_TEMP/fuxx-py-progetto"'
       - name: Inventario licenze Python dai metadati
         if: inputs.linguaggio == 'python'
