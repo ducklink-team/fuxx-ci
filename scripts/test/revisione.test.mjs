@@ -14,7 +14,8 @@ function avvio(risultato) {
 }
 
 test('esegui revisione restituisce OK sullo SHA richiesto', () => {
-  assert.deepEqual(eseguiRevisione('script.mjs', sha, { OPENROUTER_API_KEY: chiave }, avvio({ status: 0, stdout: '', stderr: '' })), { verdetto: 'OK', sha });
+  const ambiente = { OPENROUTER_API_KEY: chiave, FUXX_OPENROUTER_FINTO: '1', REVISIONE_FACOLTATIVA: '1' };
+  assert.deepEqual(eseguiRevisione('script.mjs', sha, ambiente, avvio({ status: 0, stdout: '', stderr: '' })), { verdetto: 'OK', sha });
 });
 
 test('esito non zero o BLOCK nell output restituisce BLOCK', () => {
