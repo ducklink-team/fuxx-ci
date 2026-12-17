@@ -15,6 +15,11 @@ test('pip e pip-audit usano cache sotto RUNNER_TEMP', () => {
     assert.match(step, /XDG_CACHE_HOME:\s*\$\{\{\s*runner\.temp\s*\}\}\/cache/);
   }
   assert.equal((workflowSicurezza.match(/pip install --cache-dir "\$RUNNER_TEMP\/cache\/pip"/g) ?? []).length, 2);
+  const invocazioniAudit = workflowSicurezza.split(/\r?\n/).filter(riga => /\/pip-audit"/.test(riga));
+  assert.ok(invocazioniAudit.length > 0, 'manca la chiamata a pip-audit');
+  for (const invocazione of invocazioniAudit) {
+    assert.match(invocazione, /--cache-dir "\$RUNNER_TEMP\/pip-audit-cache"/, `pip-audit senza cache esplicita: ${invocazione.trim()}`);
+  }
 });
 
 const header = { 'strict-transport-security': 'max-age=31536000', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'" };
