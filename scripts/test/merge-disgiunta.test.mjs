@@ -8,7 +8,7 @@ const commento = `ESITO: OK\nSHA: ${sha}\nBase: ${baseSha}`;
 const body = (status, data) => `HTTP/2.0 ${status}\r\n\r\n${data ? JSON.stringify(data) : ''}`;
 const fields = args => Object.fromEntries(args.filter(x => /^\w+=/.test(x)).map(x => x.split('=')));
 
-function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, retryMergeStatus = 201, retryMergeError = false } = {}) {
+function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, retryMergeStatus = 201, retryMergeError = false, runs } = {}) {
   const calls = [];
   let mergeParent = baseSha;
   let currentTip = tip, patches = 0;
@@ -26,7 +26,7 @@ function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red =
     }
     if (ep === 'repos/org/progetto/actions/workflows/demo.yml') return '{}';
     if (ep === 'repos/org/progetto/git/ref/heads/main') return JSON.stringify({ object: { sha: currentTip } });
-    if (ep?.includes('/runs?branch=main')) return JSON.stringify({ workflow_runs: noRuns ? [] : [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }] });
+    if (ep?.includes('/runs?branch=main')) return JSON.stringify({ workflow_runs: noRuns ? [] : runs ?? [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }] });
     if (ep?.startsWith('repos/org/progetto/compare/')) return JSON.stringify({ status: 'ahead', files: changed.map(filename => ({ filename })) });
     if (ep === 'repos/org/progetto/git/refs') return body(201, {});
     if (ep === 'repos/org/progetto/merges') {
@@ -81,4 +81,22 @@ test('unione disgiunta: i casi promessi restano distinti', t => {
   assert.equal(eseguiMerge(input, t4.gh).unita, false);
   assert.equal(t4.calls.some(c => c[1]?.includes('compare/') || c[0] === 'workflow' && c[1] === 'run'), false);
   console.log([r1.unita ? 'file diversi unita senza riallineo' : '', !r2.unita ? 'file in comune ferma' : '', !r3.unita ? 'main rossa ferma' : '', !eseguiMerge(input, t4.gh).unita ? 'input spento identico a oggi' : ''].filter(Boolean).join('; '));
+});
+
+test('punta disgiunta salta le corse annullate, ma non quelle fallite', () => {
+  const sequenza = [
+    { status: 'in_progress', head_sha: punta },
+    { status: 'completed', conclusion: 'cancelled', head_sha: baseSha },
+    { status: 'completed', conclusion: 'success', head_sha: baseSha },
+  ];
+  const annullata = scenario({ runs: sequenza });
+  const esitoAnnullata = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, annullata.gh).unita;
+  const fallita = scenario({ runs: [sequenza[0], { ...sequenza[1], conclusion: 'failure' }, sequenza[2]] });
+  const esitoFallita = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, fallita.gh).unita;
+  const soloAnnullate = scenario({ runs: [sequenza[0], sequenza[1], { ...sequenza[2], conclusion: 'cancelled' }] });
+  const esitoSoloAnnullate = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, soloAnnullate.gh).unita;
+  console.log(`Dato: punta in corso, poi una annullata, poi una riuscita. Allora osservato: Ritorna vero=${esitoAnnullata}; con una corsa fallita al posto dell'annullata ritorna falso=${!esitoFallita}; con sole corse annullate ritorna falso=${!esitoSoloAnnullate}.`);
+  assert.equal(esitoAnnullata, true);
+  assert.equal(esitoFallita, false);
+  assert.equal(esitoSoloAnnullate, false);
 });
