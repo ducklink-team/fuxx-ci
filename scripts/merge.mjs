@@ -120,12 +120,18 @@ function scriviApi(gh, repository, metodo, endpoint, dati = {}, leggiCorpo = fal
   return { status, dati: leggiCorpo && testo.trim() ? JSON.parse(testo) : null };
 }
 
-function puntaDisgiunta(base, punta, ciSuMain, files, api) {
+function puntaDisgiunta(base, punta, ciSuMain, files, api, attendi) {
   const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
-  const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
-  const ultima = Array.isArray(corse) ? corse[0] : null;
-  const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
-  if (ultima?.head_sha !== punta || completata?.conclusion !== 'success') return false;
+  let idonea = false;
+  for (let controllo = 0; controllo < 3; controllo++) {
+    const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
+    const ultima = Array.isArray(corse) ? corse[0] : null;
+    const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
+    if (completata?.conclusion === 'success' && ultima?.head_sha === punta) { idonea = true; break; }
+    if (completata?.conclusion !== 'success' || ultima?.head_sha === punta || controllo === 2) return false;
+    attendi(3000);
+  }
+  if (!idonea) return false;
   const confronto = api(`compare/${base}...${punta}`);
   if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
   const nomi = lista => new Set(lista.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
@@ -133,7 +139,7 @@ function puntaDisgiunta(base, punta, ciSuMain, files, api) {
   return ![...nomi(files)].some(file => mainFiles.has(file));
 }
 
-function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvisa, ciSuMain = '', files = []) {
+function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, ammessa, controllaPrenotazione, ferma, avvisa, ciSuMain = '', files = [], attendi = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
   // Base già confrontata con la prima riga Base: del commento approvato.
   const base = pr.base.sha;
   const ramo = pr.base.ref.split('/').map(encodeURIComponent).join('/');
@@ -144,7 +150,7 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
     try {
       const puntaIniziale = api(`git/ref/heads/${ramo}`).object?.sha;
       if (/^[a-f\d]{40}$/.test(puntaIniziale ?? '') && puntaIniziale !== base) {
-        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api);
+        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api, attendi);
         if (disgiunta) punta = puntaIniziale;
       }
     } catch { disgiunta = false; punta = base; }
@@ -173,14 +179,21 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
     try {
       // Il fast-forward rifiuta avanzamenti di main esterni alla storia approvata.
       let avanzata = false;
-      for (let tentativo = 0; tentativo < (disgiunta ? 3 : 1); tentativo++) {
+      for (let tentativo = 0; tentativo < 4; tentativo++) {
         try { scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false }); avanzata = true; break; }
         catch (e) {
-          if (e.status !== 422 || !disgiunta) throw e;
+          if (e.status !== 422 || e.protezione || !ciSuMain) throw e;
+          if (tentativo === 3) return ferma('main avanzato durante il merge dopo 3 retry');
           try {
+            const prRiletta = api(`pulls/${numero}`);
+            if (!ammessa(prRiletta)) return ferma('PR non piu ammessa durante il retry dopo 422');
+            const prenotazione = controllaPrenotazione(prRiletta);
+            if (prenotazione) return ferma(prenotazione);
+            const commentiRiletti = pagine(`issues/${numero}/comments`).flat();
+            if (leggiCommentoRevisore(commentiRiletti, sha, base) !== 'OK') return ferma('commento revisore cambiato durante il retry dopo 422');
             const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
             if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) return ferma('punta main dopo 422 non verificabile o invariata');
-            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
+            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api, attendi)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
             punta = nuovaPunta;
             temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
             refTemporaneo = `git/refs/heads/${temporaneo}`;
@@ -249,7 +262,7 @@ function controlloPrenotazione(pr, numero, pagine) {
   return null;
 }
 
-export function eseguiMerge(dati, gh = ghReale) {
+export function eseguiMerge(dati, gh = ghReale, { attendi = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
   const { repository, numero, runId, sha, controlli, revisione, modo = 'job-ci', ciSuMain = '' } = dati;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^\d+$/.test(String(numero)) || !/^\d+$/.test(String(runId)) || !/^[a-f\d]{40}$/.test(sha)) throw new Error('Identificativi PR non validi');
   if (!Array.isArray(controlli) || !controlli.length || !revisione || !['job-ci', 'commento-revisore'].includes(modo)) throw new Error('Controlli obbligatori o modo di revisione non validi');
@@ -316,7 +329,7 @@ export function eseguiMerge(dati, gh = ghReale) {
   const avvisi = [];
   const avvisa = motivo => { avvisi.push(motivo); console.warn(`Avviso: ${motivo}`); };
   if (modo === 'commento-revisore') {
-    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, ferma, avvisa, ciSuMain, files);
+    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, pagine, ammessa, controllaPrenotazione, ferma, avvisa, ciSuMain, files, attendi);
     if (arresto) return arresto;
   } else {
     gh(['pr', 'merge', String(numero), '--repo', repository, '--squash', '--delete-branch', '--match-head-commit', sha]);
