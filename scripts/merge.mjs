@@ -120,7 +120,20 @@ function scriviApi(gh, repository, metodo, endpoint, dati = {}, leggiCorpo = fal
   return { status, dati: leggiCorpo && testo.trim() ? JSON.parse(testo) : null };
 }
 
-function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvisa, ciSuMain = '') {
+function puntaDisgiunta(base, punta, ciSuMain, files, api) {
+  const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
+  const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
+  const ultima = Array.isArray(corse) ? corse[0] : null;
+  const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
+  if (ultima?.head_sha !== punta || completata?.conclusion !== 'success') return false;
+  const confronto = api(`compare/${base}...${punta}`);
+  if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
+  const nomi = lista => new Set(lista.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
+  const mainFiles = nomi(confronto.files);
+  return ![...nomi(files)].some(file => mainFiles.has(file));
+}
+
+function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvisa, ciSuMain = '', files = []) {
   // Base già confrontata con la prima riga Base: del commento approvato.
   const base = pr.base.sha;
   const ramo = pr.base.ref.split('/').map(encodeURIComponent).join('/');
@@ -131,27 +144,17 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
     try {
       const puntaIniziale = api(`git/ref/heads/${ramo}`).object?.sha;
       if (/^[a-f\d]{40}$/.test(puntaIniziale ?? '') && puntaIniziale !== base) {
-        const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
-        const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
-        const ultima = Array.isArray(corse) ? corse[0] : null;
-        const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
-        if (ultima?.head_sha === puntaIniziale && completata?.conclusion === 'success') {
-          const confronto = api(`compare/${base}...${puntaIniziale}`);
-          const prFiles = api(`pulls/${numero}/files`);
-          if (confronto.status === 'ahead' && Array.isArray(confronto.files) && confronto.files.length < 300 && Array.isArray(prFiles) && prFiles.length < 3000) {
-            const nomi = files => new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
-            const mainFiles = nomi(confronto.files);
-            disgiunta = ![...nomi(prFiles)].some(file => mainFiles.has(file));
-            if (disgiunta) punta = puntaIniziale;
-          }
-        }
+        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api);
+        if (disgiunta) punta = puntaIniziale;
       }
     } catch { disgiunta = false; punta = base; }
   }
-  const temporaneo = `fuxx-merge/${numero}-${sha.slice(0, 8)}${ciSuMain ? `-${punta.slice(0, 8)}` : ''}`;
-  const refTemporaneo = `git/refs/heads/${temporaneo}`;
+  let temporaneo = `fuxx-merge/${numero}-${sha.slice(0, 8)}${ciSuMain ? `-${punta.slice(0, 8)}` : ''}`;
+  let refTemporaneo = `git/refs/heads/${temporaneo}`;
+  const refsTemporanei = [];
   // Se la creazione fallisce (anche per collisione), non cancellare un ref altrui.
   scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
+  refsTemporanei.push(refTemporaneo);
   try {
     let unione;
     try {
@@ -176,13 +179,12 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
           if (e.status !== 422 || !disgiunta) throw e;
           const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
           if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) throw e;
-          const confronto = api(`compare/${base}...${nuovaPunta}`);
-          const prFiles = api(`pulls/${numero}/files`);
-          const nomi = files => new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
-          const overlap = !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(prFiles) || [...nomi(prFiles)].some(file => nomi(confronto.files).has(file));
-          if (confronto.status !== 'ahead' || overlap) throw e;
+          if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api)) throw e;
           punta = nuovaPunta;
-          scrivi('PATCH', refTemporaneo, { sha: punta, force: false });
+          temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
+          refTemporaneo = `git/refs/heads/${temporaneo}`;
+          scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
+          refsTemporanei.push(refTemporaneo);
           unione = scrivi('POST', 'merges', {
             base: temporaneo, head: sha,
             commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)}, punta ${punta.slice(0, 8)})`,
@@ -201,8 +203,8 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
       gh(['pr', 'merge', String(numero), '--repo', repository, '--merge', '--match-head-commit', sha]);
     }
   } finally {
-    if (!ciSuMain) {
-      try { scrivi('DELETE', refTemporaneo); }
+    for (const ref of refsTemporanei) {
+      try { scrivi('DELETE', ref); }
       catch { avvisa('ramo temporaneo lasciato: pulizia fallita'); }
     }
   }
@@ -310,7 +312,7 @@ export function eseguiMerge(dati, gh = ghReale) {
   const avvisi = [];
   const avvisa = motivo => { avvisi.push(motivo); console.warn(`Avviso: ${motivo}`); };
   if (modo === 'commento-revisore') {
-    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, ferma, avvisa, ciSuMain);
+    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, ferma, avvisa, ciSuMain, files);
     if (arresto) return arresto;
   } else {
     gh(['pr', 'merge', String(numero), '--repo', repository, '--squash', '--delete-branch', '--match-head-commit', sha]);
