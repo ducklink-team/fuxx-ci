@@ -120,21 +120,24 @@ function scriviApi(gh, repository, metodo, endpoint, dati = {}, leggiCorpo = fal
   return { status, dati: leggiCorpo && testo.trim() ? JSON.parse(testo) : null };
 }
 
-function puntaDisgiunta(base, punta, ciSuMain, files, api, attendi) {
+function puntaDisgiunta(base, punta, ciSuMain, files, api, attendi, budget) {
   const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
-  for (let controllo = 0; controllo < 3; controllo++) {
-    const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
-    const ultima = Array.isArray(corse) ? corse[0] : null;
-    const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
-    if (completata?.conclusion === 'success' && completata.head_sha === punta && ultima?.head_sha === punta) break;
-    if (completata?.conclusion !== 'success' || controllo === 2) return false;
-    attendi(3000);
-  }
   const confronto = api(`compare/${base}...${punta}`);
   if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
   const nomi = lista => new Set(lista.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
   const mainFiles = nomi(confronto.files);
-  return ![...nomi(files)].some(file => mainFiles.has(file));
+  if ([...nomi(files)].some(file => mainFiles.has(file))) return false;
+  for (let controllo = 0; controllo < 11; controllo++) {
+    const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
+    const ultima = Array.isArray(corse) ? corse[0] : null;
+    const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
+    if (completata?.head_sha === punta && completata.conclusion !== 'success') return false;
+    if (completata?.conclusion === 'success' && completata.head_sha === punta && ultima?.head_sha === punta) return true;
+    if (controllo === 10 || budget.ms >= 120000) return false;
+    const pausa = Math.min(3000, 120000 - budget.ms);
+    attendi(pausa); budget.ms += pausa;
+  }
+  return false;
 }
 
 function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, ammessa, controllaPrenotazione, ferma, avvisa, ciSuMain = '', files = [], attendi = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
@@ -152,12 +155,14 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
   };
   let punta = base;
   let disgiunta = false;
+  const budgetAttesa = { ms: 0 };
   if (ciSuMain) {
     try {
       const puntaIniziale = api(`git/ref/heads/${ramo}`).object?.sha;
       if (/^[a-f\d]{40}$/.test(puntaIniziale ?? '') && puntaIniziale !== base) {
-        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api, attendi);
+        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api, attendi, budgetAttesa);
         if (disgiunta) punta = puntaIniziale;
+        else return ferma('punta main iniziale non idonea: CI o file sovrapposti');
       }
     } catch { disgiunta = false; punta = base; }
   }
@@ -196,7 +201,7 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
           try {
             const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
             if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) return ferma('punta main dopo 422 non verificabile o invariata');
-            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api, attendi)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
+            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api, attendi, budgetAttesa)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
             const arresto = ricontrollaApprovazione();
             if (arresto) return ferma(arresto);
             punta = nuovaPunta;
