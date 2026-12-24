@@ -120,21 +120,47 @@ function scriviApi(gh, repository, metodo, endpoint, dati = {}, leggiCorpo = fal
   return { status, dati: leggiCorpo && testo.trim() ? JSON.parse(testo) : null };
 }
 
-function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvisa) {
+function puntaDisgiunta(base, punta, ciSuMain, files, api) {
+  const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
+  const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
+  const ultima = Array.isArray(corse) ? corse[0] : null;
+  const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
+  if (ultima?.head_sha !== punta || completata?.conclusion !== 'success') return false;
+  const confronto = api(`compare/${base}...${punta}`);
+  if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
+  const nomi = lista => new Set(lista.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
+  const mainFiles = nomi(confronto.files);
+  return ![...nomi(files)].some(file => mainFiles.has(file));
+}
+
+function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvisa, ciSuMain = '', files = []) {
   // Base già confrontata con la prima riga Base: del commento approvato.
   const base = pr.base.sha;
-  const temporaneo = `fuxx-merge/${numero}-${sha.slice(0, 8)}`;
-  const refTemporaneo = `git/refs/heads/${temporaneo}`;
   const ramo = pr.base.ref.split('/').map(encodeURIComponent).join('/');
   const scrivi = (metodo, endpoint, dati, leggiCorpo) => scriviApi(gh, repository, metodo, endpoint, dati, leggiCorpo);
+  let punta = base;
+  let disgiunta = false;
+  if (ciSuMain) {
+    try {
+      const puntaIniziale = api(`git/ref/heads/${ramo}`).object?.sha;
+      if (/^[a-f\d]{40}$/.test(puntaIniziale ?? '') && puntaIniziale !== base) {
+        disgiunta = puntaDisgiunta(base, puntaIniziale, ciSuMain, files, api);
+        if (disgiunta) punta = puntaIniziale;
+      }
+    } catch { disgiunta = false; punta = base; }
+  }
+  let temporaneo = `fuxx-merge/${numero}-${sha.slice(0, 8)}${ciSuMain ? `-${punta.slice(0, 8)}` : ''}`;
+  let refTemporaneo = `git/refs/heads/${temporaneo}`;
+  const refsTemporanei = [];
   // Se la creazione fallisce (anche per collisione), non cancellare un ref altrui.
-  scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: base });
+  scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
+  refsTemporanei.push(refTemporaneo);
   try {
     let unione;
     try {
       unione = scrivi('POST', 'merges', {
         base: temporaneo, head: sha,
-        commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)})`,
+        commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)}${ciSuMain ? `, punta ${punta.slice(0, 8)}` : ''})`,
       }, true);
     } catch (e) {
       if (e.status === 409) return ferma('conflitto durante il merge sulla base approvata');
@@ -143,10 +169,34 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
     if (unione.status === 204) return ferma('niente da unire sulla base approvata');
     if (unione.status !== 201 || !/^[a-f\d]{40}$/.test(unione.dati?.sha)) return ferma('commit di unione non verificabile');
     const genitori = unione.dati.parents;
-    if (!Array.isArray(genitori) || genitori.length !== 2 || genitori[0].sha !== base || genitori[1].sha !== sha) return ferma('genitori del commit di unione diversi dalla coppia approvata');
+    if (!Array.isArray(genitori) || genitori.length !== 2 || genitori[0].sha !== punta || genitori[1].sha !== sha) return ferma('genitori del commit di unione diversi dalla coppia approvata');
     try {
       // Il fast-forward rifiuta avanzamenti di main esterni alla storia approvata.
-      scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false });
+      let avanzata = false;
+      for (let tentativo = 0; tentativo < (disgiunta ? 3 : 1); tentativo++) {
+        try { scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false }); avanzata = true; break; }
+        catch (e) {
+          if (e.status !== 422 || !disgiunta) throw e;
+          try {
+            const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
+            if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) return ferma('punta main dopo 422 non verificabile o invariata');
+            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
+            punta = nuovaPunta;
+            temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
+            refTemporaneo = `git/refs/heads/${temporaneo}`;
+            scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
+            refsTemporanei.push(refTemporaneo);
+            unione = scrivi('POST', 'merges', {
+              base: temporaneo, head: sha,
+              commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)}, punta ${punta.slice(0, 8)})`,
+            }, true);
+            if (unione.status !== 201 || !/^[a-f\d]{40}$/.test(unione.dati?.sha ?? '') || unione.dati?.parents?.[0]?.sha !== punta || unione.dati?.parents?.[1]?.sha !== sha) return ferma('nuovo commit di unione non verificabile dopo 422');
+          } catch (errore) {
+            return ferma(errore.status === 409 ? 'conflitto sulla nuova punta dopo 422' : 'API non verificabile durante il retry dopo 422');
+          }
+        }
+      }
+      if (!avanzata) return ferma('main avanzato durante il merge: riprovo al giro dopo');
     } catch (e) {
       if (![403, 422].includes(e.status)) throw e;
       if (!e.protezione) return ferma(e.status === 422 ? 'main avanzato durante il merge: riprovo al giro dopo' : 'merge non vincolabile alla base: serve OK');
@@ -157,8 +207,10 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
       gh(['pr', 'merge', String(numero), '--repo', repository, '--merge', '--match-head-commit', sha]);
     }
   } finally {
-    try { scrivi('DELETE', refTemporaneo); }
-    catch { avvisa('ramo temporaneo lasciato: pulizia fallita'); }
+    for (const ref of refsTemporanei) {
+      try { scrivi('DELETE', ref); }
+      catch { avvisa('ramo temporaneo lasciato: pulizia fallita'); }
+    }
   }
   if (pr.head.repo?.full_name === repository && pr.head.ref && pr.head.ref !== pr.base.ref) {
     try {
@@ -198,7 +250,7 @@ function controlloPrenotazione(pr, numero, pagine) {
 }
 
 export function eseguiMerge(dati, gh = ghReale) {
-  const { repository, numero, runId, sha, controlli, revisione, modo = 'job-ci' } = dati;
+  const { repository, numero, runId, sha, controlli, revisione, modo = 'job-ci', ciSuMain = '' } = dati;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^\d+$/.test(String(numero)) || !/^\d+$/.test(String(runId)) || !/^[a-f\d]{40}$/.test(sha)) throw new Error('Identificativi PR non validi');
   if (!Array.isArray(controlli) || !controlli.length || !revisione || !['job-ci', 'commento-revisore'].includes(modo)) throw new Error('Controlli obbligatori o modo di revisione non validi');
   const api = endpoint => JSON.parse(gh(['api', `repos/${repository}/${endpoint}`]));
@@ -264,12 +316,16 @@ export function eseguiMerge(dati, gh = ghReale) {
   const avvisi = [];
   const avvisa = motivo => { avvisi.push(motivo); console.warn(`Avviso: ${motivo}`); };
   if (modo === 'commento-revisore') {
-    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, ferma, avvisa);
+    const arresto = mergeCommentoRevisore(repository, numero, sha, prFinale, gh, api, ferma, avvisa, ciSuMain, files);
     if (arresto) return arresto;
   } else {
     gh(['pr', 'merge', String(numero), '--repo', repository, '--squash', '--delete-branch', '--match-head-commit', sha]);
   }
   // GITHUB_TOKEN non innesca push: workflow_dispatch è un'eccezione documentata.
+  if (ciSuMain) {
+    try { gh(['workflow', 'run', ciSuMain, '--repo', repository, '--ref', 'main']); }
+    catch { avvisa('CI su main non avviata: dispatch fallito'); }
+  }
   let demoFallita = false;
   if (demo) {
     try { gh(['workflow', 'run', 'demo.yml', '--repo', repository, '--ref', 'main']); }
@@ -291,6 +347,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const risultati = (run.pull_requests ?? []).map(pr => eseguiMerge({
       repository: process.env.GITHUB_REPOSITORY, numero: pr.number, runId: run.id, sha: run.head_sha,
       controlli: JSON.parse(process.env.CONTROLLI_OBBLIGATORI), revisione: process.env.NOME_REVISIONE, modo: process.env.MODO_REVISIONE,
+      ciSuMain: process.env.CI_SU_MAIN ?? '',
     }));
     const testo = risultati.length ? risultati.map(r => [r.unita ? `Merge eseguito; demo: ${r.demo ? 'avviata' : r.demoFallita ? 'non avviata' : 'assente'}` : `Merge sospeso: ${r.motivo}`, ...(r.avvisi ?? []).map(a => `Avviso: ${a}`)].join('\n')).join('\n') : 'Nessuna PR associata: nessun merge';
     console.log(testo);
