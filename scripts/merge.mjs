@@ -177,19 +177,23 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
         try { scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false }); avanzata = true; break; }
         catch (e) {
           if (e.status !== 422 || !disgiunta) throw e;
-          const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
-          if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) throw e;
-          if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api)) throw e;
-          punta = nuovaPunta;
-          temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
-          refTemporaneo = `git/refs/heads/${temporaneo}`;
-          scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
-          refsTemporanei.push(refTemporaneo);
-          unione = scrivi('POST', 'merges', {
-            base: temporaneo, head: sha,
-            commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)}, punta ${punta.slice(0, 8)})`,
-          }, true);
-          if (unione.status !== 201 || !/^[a-f\d]{40}$/.test(unione.dati?.sha ?? '') || unione.dati?.parents?.[0]?.sha !== punta || unione.dati?.parents?.[1]?.sha !== sha) throw e;
+          try {
+            const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
+            if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) return ferma('punta main dopo 422 non verificabile o invariata');
+            if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
+            punta = nuovaPunta;
+            temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
+            refTemporaneo = `git/refs/heads/${temporaneo}`;
+            scrivi('POST', 'git/refs', { ref: `refs/heads/${temporaneo}`, sha: punta });
+            refsTemporanei.push(refTemporaneo);
+            unione = scrivi('POST', 'merges', {
+              base: temporaneo, head: sha,
+              commit_message: `Merge PR #${numero}: ${pr.title} (revisore OK su ${sha.slice(0, 8)}, base ${base.slice(0, 8)}, punta ${punta.slice(0, 8)})`,
+            }, true);
+            if (unione.status !== 201 || !/^[a-f\d]{40}$/.test(unione.dati?.sha ?? '') || unione.dati?.parents?.[0]?.sha !== punta || unione.dati?.parents?.[1]?.sha !== sha) return ferma('nuovo commit di unione non verificabile dopo 422');
+          } catch (errore) {
+            return ferma(errore.status === 409 ? 'conflitto sulla nuova punta dopo 422' : 'API non verificabile durante il retry dopo 422');
+          }
         }
       }
       if (!avanzata) return ferma('main avanzato durante il merge: riprovo al giro dopo');
