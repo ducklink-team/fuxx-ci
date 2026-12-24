@@ -122,16 +122,14 @@ function scriviApi(gh, repository, metodo, endpoint, dati = {}, leggiCorpo = fal
 
 function puntaDisgiunta(base, punta, ciSuMain, files, api, attendi) {
   const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
-  let idonea = false;
   for (let controllo = 0; controllo < 3; controllo++) {
     const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
     const ultima = Array.isArray(corse) ? corse[0] : null;
     const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
-    if (completata?.conclusion === 'success' && ultima?.head_sha === punta) { idonea = true; break; }
-    if (completata?.conclusion !== 'success' || ultima?.head_sha === punta || controllo === 2) return false;
+    if (completata?.conclusion === 'success' && completata.head_sha === punta && ultima?.head_sha === punta) break;
+    if (completata?.conclusion !== 'success' || controllo === 2) return false;
     attendi(3000);
   }
-  if (!idonea) return false;
   const confronto = api(`compare/${base}...${punta}`);
   if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
   const nomi = lista => new Set(lista.flatMap(f => [f.filename, f.previous_filename].filter(Boolean).map(normalizzaPercorso)));
@@ -144,6 +142,14 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
   const base = pr.base.sha;
   const ramo = pr.base.ref.split('/').map(encodeURIComponent).join('/');
   const scrivi = (metodo, endpoint, dati, leggiCorpo) => scriviApi(gh, repository, metodo, endpoint, dati, leggiCorpo);
+  const ricontrollaApprovazione = () => {
+    const corrente = api(`pulls/${numero}`);
+    if (!ammessa(corrente)) return 'PR non piu ammessa durante il merge';
+    const prenotazione = controllaPrenotazione(corrente);
+    if (prenotazione) return prenotazione;
+    const commenti = pagine(`issues/${numero}/comments`).flat();
+    return leggiCommentoRevisore(commenti, sha, base) === 'OK' ? null : 'commento revisore cambiato durante il merge';
+  };
   let punta = base;
   let disgiunta = false;
   if (ciSuMain) {
@@ -154,6 +160,10 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
         if (disgiunta) punta = puntaIniziale;
       }
     } catch { disgiunta = false; punta = base; }
+  }
+  if (ciSuMain) {
+    const arresto = ricontrollaApprovazione();
+    if (arresto) return ferma(arresto);
   }
   let temporaneo = `fuxx-merge/${numero}-${sha.slice(0, 8)}${ciSuMain ? `-${punta.slice(0, 8)}` : ''}`;
   let refTemporaneo = `git/refs/heads/${temporaneo}`;
@@ -178,22 +188,17 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
     if (!Array.isArray(genitori) || genitori.length !== 2 || genitori[0].sha !== punta || genitori[1].sha !== sha) return ferma('genitori del commit di unione diversi dalla coppia approvata');
     try {
       // Il fast-forward rifiuta avanzamenti di main esterni alla storia approvata.
-      let avanzata = false;
       for (let tentativo = 0; tentativo < 4; tentativo++) {
-        try { scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false }); avanzata = true; break; }
+        try { scrivi('PATCH', `git/refs/heads/${ramo}`, { sha: unione.dati.sha, force: false }); break; }
         catch (e) {
           if (e.status !== 422 || e.protezione || !ciSuMain) throw e;
           if (tentativo === 3) return ferma('main avanzato durante il merge dopo 3 retry');
           try {
-            const prRiletta = api(`pulls/${numero}`);
-            if (!ammessa(prRiletta)) return ferma('PR non piu ammessa durante il retry dopo 422');
-            const prenotazione = controllaPrenotazione(prRiletta);
-            if (prenotazione) return ferma(prenotazione);
-            const commentiRiletti = pagine(`issues/${numero}/comments`).flat();
-            if (leggiCommentoRevisore(commentiRiletti, sha, base) !== 'OK') return ferma('commento revisore cambiato durante il retry dopo 422');
             const nuovaPunta = api(`git/ref/heads/${ramo}`).object?.sha;
             if (!/^[a-f\d]{40}$/.test(nuovaPunta ?? '') || nuovaPunta === punta) return ferma('punta main dopo 422 non verificabile o invariata');
             if (!puntaDisgiunta(base, nuovaPunta, ciSuMain, files, api, attendi)) return ferma('punta main dopo 422 non idonea: CI o file sovrapposti');
+            const arresto = ricontrollaApprovazione();
+            if (arresto) return ferma(arresto);
             punta = nuovaPunta;
             temporaneo = `${temporaneo}-${punta.slice(0, 8)}`;
             refTemporaneo = `git/refs/heads/${temporaneo}`;
@@ -209,7 +214,6 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, pagine, amm
           }
         }
       }
-      if (!avanzata) return ferma('main avanzato durante il merge: riprovo al giro dopo');
     } catch (e) {
       if (![403, 422].includes(e.status)) throw e;
       if (!e.protezione) return ferma(e.status === 422 ? 'main avanzato durante il merge: riprovo al giro dopo' : 'merge non vincolabile alla base: serve OK');
