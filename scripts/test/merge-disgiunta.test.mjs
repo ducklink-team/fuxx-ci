@@ -8,7 +8,7 @@ const commento = `ESITO: OK\nSHA: ${sha}\nBase: ${baseSha}`;
 const body = (status, data) => `HTTP/2.0 ${status}\r\n\r\n${data ? JSON.stringify(data) : ''}`;
 const fields = args => Object.fromEntries(args.filter(x => /^\w+=/.test(x)).map(x => x.split('=')));
 
-function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, retryMergeStatus = 201, retryMergeError = false } = {}) {
+function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, retryMergeStatus = 201, retryMergeError = false, runs = null } = {}) {
   const calls = [];
   let mergeParent = baseSha;
   let currentTip = tip, patches = 0;
@@ -26,7 +26,12 @@ function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red =
     }
     if (ep === 'repos/org/progetto/actions/workflows/demo.yml') return '{}';
     if (ep === 'repos/org/progetto/git/ref/heads/main') return JSON.stringify({ object: { sha: currentTip } });
-    if (ep?.includes('/runs?branch=main')) return JSON.stringify({ workflow_runs: noRuns ? [] : [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }] });
+    if (ep?.includes('/runs?branch=main')) {
+      if (runs) {
+        return JSON.stringify({ workflow_runs: runs.map(r => ({ status: r.status, conclusion: r.conclusion, head_sha: r.head_sha || currentTip })) });
+      }
+      return JSON.stringify({ workflow_runs: noRuns ? [] : [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }] });
+    }
     if (ep?.startsWith('repos/org/progetto/compare/')) return JSON.stringify({ status: 'ahead', files: changed.map(filename => ({ filename })) });
     if (ep === 'repos/org/progetto/git/refs') return body(201, {});
     if (ep === 'repos/org/progetto/merges') {
@@ -81,4 +86,59 @@ test('unione disgiunta: i casi promessi restano distinti', t => {
   assert.equal(eseguiMerge(input, t4.gh).unita, false);
   assert.equal(t4.calls.some(c => c[1]?.includes('compare/') || c[0] === 'workflow' && c[1] === 'run'), false);
   console.log([r1.unita ? 'file diversi unita senza riallineo' : '', !r2.unita ? 'file in comune ferma' : '', !r3.unita ? 'main rossa ferma' : '', !eseguiMerge(input, t4.gh).unita ? 'input spento identico a oggi' : ''].filter(Boolean).join('; '));
+});
+
+test('corsa annullata: corse annullate saltate, PR unita, attesa 0 ms', () => {
+  const t1 = scenario({ runs: [
+    { status: 'queued', conclusion: null },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'success' },
+  ] });
+  const r1 = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t1.gh);
+  assert.equal(r1.unita, true, r1.motivo);
+  assert.equal(t1.calls.some(c => c[1]?.includes('/compare/')), true);
+  console.log(`Corse annullate saltate: PR unita, attesa 0 ms`);
+});
+
+test('corsa annullata: rossa sotto le annullate ferma', () => {
+  const t2 = scenario({ runs: [
+    { status: 'queued', conclusion: null },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'failure' },
+  ] });
+  const r2 = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t2.gh);
+  assert.equal(r2.unita, false);
+  console.log(`Rossa sotto le annullate: fermata`);
+});
+
+test('corsa annullata: solo annullate ferma', () => {
+  const t3 = scenario({ runs: [
+    { status: 'in_progress', conclusion: null },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'cancelled' },
+  ] });
+  const r3 = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t3.gh);
+  assert.equal(r3.unita, false);
+  console.log(`Solo annullate: fermata`);
+});
+
+test('corsa annullata: punta annullata, precedente verde su altra versione: unita', () => {
+  const t4 = scenario({ runs: [
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'success', head_sha: 'f'.repeat(40) },
+  ] });
+  const r4 = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t4.gh);
+  assert.equal(r4.unita, true, r4.motivo);
+  console.log(`Punta annullata, precedente verde: unita`);
+});
+
+test('corsa piu recente su versione vecchia: fermata', () => {
+  const t5 = scenario({ runs: [
+    { status: 'in_progress', conclusion: null, head_sha: 'f'.repeat(40) },
+    { status: 'completed', conclusion: 'success' },
+  ] });
+  assert.equal(eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t5.gh).unita, false);
+  console.log(`Corsa piu recente su versione vecchia: fermata`);
 });
