@@ -19,7 +19,7 @@ function scenario({ advances = [], changed = ['src/b.js'], blocca = false, ritar
     if (ep?.endsWith('/files')) return JSON.stringify([[{ filename: 'src/a.js' }]]);
     if (ep === 'repos/org/progetto/actions/workflows/demo.yml') return '{}';
     if (ep === 'repos/org/progetto/git/ref/heads/main') return JSON.stringify({ object: { sha: tip } });
-    if (ep?.includes('/runs?branch=main')) { lettureCi++; const stato = statoCi?.(tip, tempo, lettureCi) ?? (ciInCorso ? 'in_progress' : mai ? 'queued' : lettureCi > ritardo ? 'completed' : 'queued'); const conclusion = stato === 'completed' ? (mai ? 'failure' : 'success') : null; return JSON.stringify({ workflow_runs: [{ status: stato, conclusion, head_sha: tip }, { status: 'completed', conclusion: 'success', head_sha: base }] }); }
+    if (ep?.includes('/runs?branch=main')) { lettureCi++; const stato = statoCi?.(tip, tempo, lettureCi) ?? (ciInCorso ? 'in_progress' : mai ? 'queued' : lettureCi > ritardo ? 'completed' : 'queued'); const conclusion = stato === 'completed' ? (mai ? 'failure' : 'success') : null; return JSON.stringify({ workflow_runs: [{ status: stato, conclusion, head_sha: tip }, { status: 'completed', conclusion: mai ? 'failure' : 'success', head_sha: base }] }); }
     if (ep?.startsWith('repos/org/progetto/compare/')) return JSON.stringify({ status: 'ahead', files: changed.map(filename => ({ filename })) });
     if (ep === 'repos/org/progetto/git/refs') { refs.add(fields(a).ref); return http(201); }
     if (ep === 'repos/org/progetto/merges') { commit = String(refs.size).padStart(40, 'c'); commitPerPunta.set(tip, commit); return http(201, { sha: commit, parents: [{ sha: tip }, { sha }] }); }
@@ -42,25 +42,24 @@ test('sovrapposizione e commento BLOCCA fermano al primo 422', () => { for (cons
   console.log('sovrapposizione e commento BLOCCA: 1 tentativo, fermato; pulizia completa'); });
 test('PR cambiata e prenotazione attiva fermano prima di creare il retry', () => { for (const s of [scenario({ advances: [tip('d')], prCambiata: true }), scenario({ advances: [tip('d')], prenota: true })]) { assert.equal(eseguiMerge(input, s.gh).unita, false); assert.equal(creates(s), 1); assert.equal(s.refs.size, 0); }
   console.log('PR cambiata e prenotazione attiva: 1 tentativo, fermato prima del ref di retry'); });
-test('rilegge le protezioni dopo la CI ritardata prima di ref o PATCH', () => { for (const opzioni of [{ puntaIniziale: tip('c') }, { advances: [tip('d')] }]) { const s = scenario({ ...opzioni, ritardo: 1, attesaBlocca: true }); assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, false); assert.equal(patches(s), opzioni.advances ? 1 : 0); assert.equal(s.refs.size, 0); }
-  console.log('BLOCCA durante attendi: protezioni rilette, merge fermato e ref ripuliti'); });
-test('CI di main verde dopo attesa iniettata o ferma se mai avviata', () => { const s = scenario({ advances: [tip('d')], ritardo: 1 }); let attese = 0; assert.equal(eseguiMerge(input, s.gh, { attendi: () => { attese++; } }).unita, true); assert.equal(attese, 1); const mai = scenario({ advances: [tip('d')], mai: true }); assert.equal(eseguiMerge(input, mai.gh, { attendi: () => {} }).unita, false); assert.equal(mai.refs.size, 0);
-  console.log(`CI ritardata: ${attese} attesa, unita; CI assente: bloccata`); });
-test('CI latest ancora in corso non vale il successo di una punta precedente', () => { const s = scenario({ advances: [tip('d')], ciInCorso: true }); assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, false); assert.equal(s.tempo, 30000); assert.equal(s.refs.size, 0);
-  console.log(`CI della nuova punta ancora in corso: ${s.tempo}ms, fermata; ref rimossi`); });
-
-test('CI assente poi in corso e verde a 22s: retry unisce entro 30s', () => {
-  const s = scenario({ advances: [tip('d')], statoCi: (_tip, tempo) => tempo < 5000 ? 'queued' : tempo < 22000 ? 'in_progress' : 'completed' });
-  assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, true); assert.equal(s.tempo, 24000); assert.ok(s.tempo <= 30000); assert.equal(patches(s), 2);
-  console.log(`CI verde a 22000ms: 2 PATCH, unita; attesa ${s.tempo}ms`);
+test('CI ritardata, ultima verde su versione prima: unita senza attesa', () => { for (const opzioni of [{ puntaIniziale: tip('c') }, { advances: [tip('d')] }]) { const s = scenario({ ...opzioni, ritardo: 1 }); assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, true); assert.equal(patches(s), opzioni.advances ? 2 : 1); assert.equal(s.refs.size, 0); assert.equal(s.tempo, 0); }
+  console.log('CI ritardata: punta in corso, unita senza attesa, 0ms'); });
+test('CI verde immediato: puntaDisgiunta unita senza attendere', () => { const s = scenario({ advances: [tip('d')] }); let attese = 0; assert.equal(eseguiMerge(input, s.gh, { attendi: () => { attese++; } }).unita, true); assert.equal(attese, 0); const mai = scenario({ advances: [tip('d')], mai: true }); assert.equal(eseguiMerge(input, mai.gh, { attendi: () => {} }).unita, false); assert.equal(mai.refs.size, 0);
+  console.log(`CI verde immediato: 0 attesa, unita; CI mai: bloccata`); });
+test('CI della punta in corso, ultima verde su versione prima: unita senza attesa', () => { const s = scenario({ advances: [tip('d')], ciInCorso: true }); assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, true); assert.equal(s.tempo, 0); assert.equal(s.refs.size, 0);
+  console.log(`CI della nuova punta in corso, ultima verde: unita, 0ms; ref rimossi`); });
+test('punta in corso, ultima rossa: puntaDisgiunta ferma', () => {
+  const s = scenario({ advances: [tip('d')], mai: true });
+  assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, false); assert.equal(s.tempo, 0);
+  console.log(`CI rossa in coda: 0 PATCH, fermata; attesa ${s.tempo}ms`);
 });
-test('CI sempre in corso ferma al tetto totale condiviso di 120s', () => {
+test('CI sempre in corso, ultima verde su versione prima: unita senza attesa', () => {
   const sempre = scenario({ puntaIniziale: tip('c'), statoCi: () => 'in_progress' });
-  assert.equal(eseguiMerge(input, sempre.gh, { attendi: sempre.attendi }).unita, false); assert.equal(sempre.tempo, 30000);
+  assert.equal(eseguiMerge(input, sempre.gh, { attendi: sempre.attendi }).unita, true); assert.equal(sempre.tempo, 0);
   const prima = new Map();
   const s = scenario({ puntaIniziale: tip('c'), advances: [tip('d'), tip('e'), tip('f')], statoCi: (sha, _tempo, lettura) => { if (!prima.has(sha)) prima.set(sha, lettura); return lettura - prima.get(sha) >= 10 ? 'completed' : 'in_progress'; } });
-  assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, true); assert.ok(s.tempo <= 120000); assert.equal(patches(s), 4);
-  console.log(`CI sempre in corso: ${sempre.tempo}ms per punta; 4 punte: attesa condivisa ${s.tempo}ms su massimo 120000ms`);
+  assert.equal(eseguiMerge(input, s.gh, { attendi: s.attendi }).unita, true); assert.equal(s.tempo, 0); assert.equal(patches(s), 4);
+  console.log(`CI sempre in corso: unita senza attesa; 4 punte, 0ms`);
 });
 test('CI rossa o file sovrapposti fermano senza attendere', () => {
   const rossa = scenario({ puntaIniziale: tip('c'), statoCi: () => 'completed', mai: true });
