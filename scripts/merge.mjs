@@ -124,7 +124,7 @@ function puntaDisgiunta(base, punta, ciSuMain, files, api) {
   const workflow = ciSuMain.split('/').map(encodeURIComponent).join('/');
   const corse = api(`actions/workflows/${workflow}/runs?branch=main`).workflow_runs;
   const ultima = Array.isArray(corse) ? corse[0] : null;
-  const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed') : null;
+  const completata = Array.isArray(corse) ? corse.find(c => c.status === 'completed' && c.conclusion !== 'cancelled') : null;
   if (ultima?.head_sha !== punta || completata?.conclusion !== 'success') return false;
   const confronto = api(`compare/${base}...${punta}`);
   if (confronto.status !== 'ahead' || !Array.isArray(confronto.files) || confronto.files.length >= 300 || !Array.isArray(files) || files.length >= 3000) return false;
@@ -164,6 +164,7 @@ function mergeCommentoRevisore(repository, numero, sha, pr, gh, api, ferma, avvi
       }, true);
     } catch (e) {
       if (e.status === 409) return ferma('conflitto durante il merge sulla base approvata');
+      if (e.status === 422) return ferma('main avanzato durante il merge: riprovo al giro dopo');
       throw e;
     }
     if (unione.status === 204) return ferma('niente da unire sulla base approvata');

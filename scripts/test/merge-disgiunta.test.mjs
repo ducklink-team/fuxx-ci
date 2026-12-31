@@ -8,7 +8,7 @@ const commento = `ESITO: OK\nSHA: ${sha}\nBase: ${baseSha}`;
 const body = (status, data) => `HTTP/2.0 ${status}\r\n\r\n${data ? JSON.stringify(data) : ''}`;
 const fields = args => Object.fromEntries(args.filter(x => /^\w+=/.test(x)).map(x => x.split('=')));
 
-function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, retryMergeStatus = 201, retryMergeError = false } = {}) {
+function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red = false, tip = punta, retry = false, retryRed = false, noRuns = false, runs = null, mergeStatus = 201, retryMergeStatus = 201, retryMergeError = false } = {}) {
   const calls = [];
   let mergeParent = baseSha;
   let currentTip = tip, patches = 0;
@@ -26,10 +26,11 @@ function scenario({ files = ['src/nuovo.ts'], changed = ['docs/guide.md'], red =
     }
     if (ep === 'repos/org/progetto/actions/workflows/demo.yml') return '{}';
     if (ep === 'repos/org/progetto/git/ref/heads/main') return JSON.stringify({ object: { sha: currentTip } });
-    if (ep?.includes('/runs?branch=main')) return JSON.stringify({ workflow_runs: noRuns ? [] : [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }] });
+    if (ep?.includes('/runs?branch=main')) return JSON.stringify({ workflow_runs: runs ?? (noRuns ? [] : [{ status: 'in_progress', head_sha: currentTip }, { status: 'completed', conclusion: red || retryRed && currentTip !== tip ? 'failure' : 'success', head_sha: currentTip }]) });
     if (ep?.startsWith('repos/org/progetto/compare/')) return JSON.stringify({ status: 'ahead', files: changed.map(filename => ({ filename })) });
     if (ep === 'repos/org/progetto/git/refs') return body(201, {});
     if (ep === 'repos/org/progetto/merges') {
+      if (mergeStatus !== 201) return body(mergeStatus, { message: 'unprocessable' });
       if (retry && currentTip !== tip && retryMergeError) throw new Error('API temporaneamente non disponibile');
       if (retry && currentTip !== tip && retryMergeStatus !== 201) return body(retryMergeStatus, { message: 'conflict' });
       mergeParent = currentTip;
@@ -77,6 +78,14 @@ test('unione disgiunta: i casi promessi restano distinti', t => {
   assert.equal(eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t9.gh).unita, false);
   const t10 = scenario({ retry: true, retryMergeError: true });
   assert.equal(eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t10.gh).unita, false);
+  const t11 = scenario({ runs: [{ status: 'completed', conclusion: 'cancelled', head_sha: punta }, { status: 'completed', conclusion: 'success', head_sha: 'f'.repeat(40) }] });
+  assert.equal(eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t11.gh).unita, true);
+  const t12 = scenario({ runs: [{ status: 'completed', conclusion: 'cancelled', head_sha: punta }, { status: 'completed', conclusion: 'failure', head_sha: 'f'.repeat(40) }] });
+  assert.equal(eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t12.gh).unita, false);
+  const t13 = scenario({ mergeStatus: 422 });
+  const r13 = eseguiMerge({ ...input, ciSuMain: 'ci-main.yml' }, t13.gh);
+  assert.equal(r13.unita, false);
+  assert.match(r13.motivo, /main avanzato|riprovo/);
   const t4 = scenario();
   assert.equal(eseguiMerge(input, t4.gh).unita, false);
   assert.equal(t4.calls.some(c => c[1]?.includes('compare/') || c[0] === 'workflow' && c[1] === 'run'), false);
