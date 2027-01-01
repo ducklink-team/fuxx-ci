@@ -12,7 +12,7 @@ permissions:
 jobs:
   scegli:
     name: Scegli runner
-    uses: ducklink-team/fuxx-ci/.github/workflows/scegli-runner.yml@v11
+    uses: ducklink-team/fuxx-ci/.github/workflows/scegli-runner.yml@v19
     with:
       versione-ci: v11
       fallback: ${{ vars.CI_RUNNER || '["self-hosted","fuxx-org"]' }}
